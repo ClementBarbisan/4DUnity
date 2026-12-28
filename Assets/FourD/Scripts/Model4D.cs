@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace FourD
@@ -15,6 +16,9 @@ namespace FourD
         public float thickness = 1f;
         [Tooltip("Smoothness along W for Inflate and Revolve. Reduced automatically for heavy models."), Range(4, 48)]
         public int layers = 16;
+        [Tooltip("Follow the model's own animation (Animator, skinned mesh, blend shapes or moving parts) every " +
+                 "frame. Slower, so use simpler models. Movement of the root object is ignored: use Motion4D.")]
+        public bool animated;
         [Tooltip("Position along the 4th axis.")]
         public float w;
         [Tooltip("If off, the model floats in place and only follows Spin.")]
@@ -26,14 +30,32 @@ namespace FourD
         Body4D body;
         ModelShape4D shape;
 
+        // What is needed to read an animated model again every frame.
+        struct Part
+        {
+            public Transform transform;
+            public SkinnedMeshRenderer skinned;
+            public List<Vector3> vertices, normals;
+        }
+        readonly List<Part> parts = new List<Part>();
+        ModelSource pose;
+        Mesh baked;
+        Animator[] animators;
+        float[] animatorSpeeds;
+        float hullTimer;
+        Motion4D motion;
+
         public ModelShape4D Shape => shape;
+        public Body4D Body => body;
 
         void Start()
         {
             world = FindFirstObjectByType<World4D>();
             if (world == null) { Debug.LogError("Model4D needs a World4D in the scene.", this); return; }
+            motion = GetComponent<Motion4D>();
             Rebuild();
             if (shape == null) return;
+            PrepareAnimators();
             foreach (var r in GetComponentsInChildren<Renderer>()) r.enabled = false;
             foreach (var c in GetComponentsInChildren<Collider>()) c.enabled = false;
             world.models.Add(this);
@@ -41,6 +63,7 @@ namespace FourD
 
         void OnDestroy()
         {
+            if (baked != null) Destroy(baked);
             if (world == null) return;
             world.models.Remove(this);
             if (body != null) world.Physics.bodies.Remove(body);
@@ -51,10 +74,13 @@ namespace FourD
         {
             var next = Convert();
             if (next == null) { Debug.LogError($"'{name}' has no readable triangles to convert.", this); return; }
+            if (shape != null) world.Audio.Forget(shape);
             shape = next;
+            world.Audio.StrikeFor(shape); // now, to avoid a hitch on the first bounce
             var old = body;
             Spawn();
             if (old == null) return;
+            body.scale = old.scale;
             body.position = old.position;
             body.rotation = old.rotation;
             body.velocity = old.velocity;
@@ -65,33 +91,94 @@ namespace FourD
         public void Spawn()
         {
             if (body != null) world.Physics.bodies.Remove(body);
-            Vector4 position = transform.TransformPoint(centreOffset);
-            position.w = w;
-            body = new Body4D(shape, position + shape.massCentre, physics ? shape.hypervolume : 0, Color.white)
+            home = transform.TransformPoint(centreOffset);
+            home.w = w;
+            home += shape.massCentre;
+            body = new Body4D(shape, home, physics && motion == null ? shape.hypervolume : 0, Color.white)
                 { angularVelocity = spin };
             body.color = shape.surfaces[0].color;
             world.Physics.bodies.Add(body);
         }
 
         Vector3 centreOffset;
+        Vector4 home;
+
+        /// <summary>Starts again from the beginning, as when the room is reset.</summary>
+        public void Restart()
+        {
+            if (motion != null) motion.Restart();
+            Spawn();
+        }
+
+        /// <summary>Advances the 4D motion, if there is one. Called before every physics step.</summary>
+        public void Drive(float dt)
+        {
+            if (motion != null && motion.isActiveAndEnabled) motion.Drive(body, home, dt);
+        }
+
+        void PrepareAnimators()
+        {
+            animators = GetComponentsInChildren<Animator>();
+            animatorSpeeds = new float[animators.Length];
+            for (int i = 0; i < animators.Length; i++)
+            {
+                // The original renderers are hidden, which would otherwise stop the animation.
+                animators[i].cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                animatorSpeeds[i] = animators[i].speed;
+            }
+            foreach (var a in GetComponentsInChildren<Animation>()) a.cullingType = AnimationCullingType.AlwaysAnimate;
+        }
+
+        /// <summary>Copies the current pose of an animated model into 4D. Called before drawing.</summary>
+        public void Animate()
+        {
+            for (int i = 0; i < animators.Length; i++)
+                if (animators[i] != null) animators[i].speed = world.Paused ? 0 : animatorSpeeds[i] * world.timeScale;
+            if (!animated || world.Paused) return;
+
+            pose ??= new ModelSource();
+            pose.positions.Clear();
+            pose.normals.Clear();
+            Matrix4x4 toRoot = Matrix4x4.Translate(-transform.position);
+            foreach (var part in parts)
+            {
+                if (part.transform == null) return;
+                if (part.skinned != null) Bake(part.skinned, part.vertices, part.normals);
+                pose.AddVertices(part.vertices, part.normals, toRoot * part.transform.localToWorldMatrix);
+            }
+            shape.Deform(pose);
+
+            hullTimer -= Time.deltaTime;
+            if (hullTimer > 0) return;
+            hullTimer = 0.2f;
+            shape.RefreshHull();
+        }
+
+        Mesh Bake(SkinnedMeshRenderer skinned, List<Vector3> vertices, List<Vector3> normals)
+        {
+            if (baked == null) baked = new Mesh { name = "Pose", hideFlags = HideFlags.DontSave };
+            skinned.BakeMesh(baked, true);
+            if (!baked.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Normal)) baked.RecalculateNormals();
+            baked.GetVertices(vertices);
+            baked.GetNormals(normals);
+            return baked;
+        }
 
         ModelShape4D Convert()
         {
             var source = new ModelSource();
+            parts.Clear();
             // Rotation and scale are baked into the shape; position stays with the body.
             Matrix4x4 toRoot = Matrix4x4.Translate(-transform.position);
             foreach (var filter in GetComponentsInChildren<MeshFilter>())
             {
                 var r = filter.GetComponent<MeshRenderer>();
-                Add(source, filter.sharedMesh, toRoot * filter.transform.localToWorldMatrix, r);
+                Add(source, filter.sharedMesh, toRoot, filter.transform, r, null);
             }
             foreach (var skinned in GetComponentsInChildren<SkinnedMeshRenderer>())
             {
                 if (skinned.sharedMesh == null) continue;
-                var pose = new Mesh();
-                skinned.BakeMesh(pose, true);
-                Add(source, pose, toRoot * skinned.transform.localToWorldMatrix, skinned);
-                Destroy(pose);
+                Add(source, skinned.sharedMesh, toRoot, skinned.transform, skinned, skinned);
             }
             bool any = false;
             var bounds = new Bounds();
@@ -101,10 +188,10 @@ namespace FourD
                     else { bounds = new Bounds(source.positions[i], Vector3.zero); any = true; }
             if (!any) return null;
             centreOffset = transform.InverseTransformPoint(transform.position + bounds.center);
-            return ModelShape4D.Create($"{name} ({conversion})", source, conversion, thickness, layers);
+            return ModelShape4D.Create($"{name} ({conversion})", source, conversion, thickness, layers, animated);
         }
 
-        void Add(ModelSource source, Mesh mesh, Matrix4x4 matrix, Renderer r)
+        void Add(ModelSource source, Mesh mesh, Matrix4x4 toRoot, Transform t, Renderer r, SkinnedMeshRenderer skinned)
         {
             if (mesh == null) return;
             if (!mesh.isReadable)
@@ -112,7 +199,15 @@ namespace FourD
                 Debug.LogError($"Mesh '{mesh.name}' cannot be read. Tick Read/Write in its import settings.", this);
                 return;
             }
-            source.Add(mesh, matrix, r != null ? r.sharedMaterials : new Material[0]);
+            var part = new Part { transform = t, skinned = skinned, vertices = new List<Vector3>(), normals = new List<Vector3>() };
+            if (skinned != null) mesh = Bake(skinned, part.vertices, part.normals);
+            else if (animated)
+            {
+                mesh.GetVertices(part.vertices);
+                mesh.GetNormals(part.normals);
+            }
+            parts.Add(part);
+            source.Add(mesh, toRoot * t.localToWorldMatrix, r != null ? r.sharedMaterials : new Material[0]);
         }
     }
 }

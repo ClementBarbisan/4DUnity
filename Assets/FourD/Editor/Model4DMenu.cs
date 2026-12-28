@@ -13,10 +13,28 @@ namespace FourD
         [MenuItem("GameObject/4D/Convert to 4D (Revolve)", false, 12)]
         static void Revolve(MenuCommand c) => Convert(c, Lift4D.Revolve);
 
+        [MenuItem("GameObject/4D/Add 4D Motion", false, 30)]
+        static void AddMotion(MenuCommand c)
+        {
+            var go = Target(c);
+            if (go == null || go.GetComponent<Motion4D>() != null) return;
+            if (go.GetComponent<Model4D>() == null) Convert(c, Lift4D.Extrude);
+            if (go.GetComponent<Model4D>() != null) Undo.AddComponent<Motion4D>(go);
+        }
+
+        [MenuItem("GameObject/4D/Add 4D Sound", false, 31)]
+        static void AddSound(MenuCommand c)
+        {
+            var go = Target(c);
+            if (go != null && go.GetComponent<SoundSource4D>() == null) Undo.AddComponent<SoundSource4D>(go);
+        }
+
+        // Unity runs a command once per selected object, each time passing that object.
+        static GameObject Target(MenuCommand command) => command.context as GameObject ?? Selection.activeGameObject;
+
         static void Convert(MenuCommand command, Lift4D mode)
         {
-            // Unity calls this once per selected object, each time passing that object.
-            var go = command.context as GameObject ?? Selection.activeGameObject;
+            var go = Target(command);
             if (go == null) return;
             if (go.GetComponentInChildren<MeshFilter>() == null && go.GetComponentInChildren<SkinnedMeshRenderer>() == null)
             {
@@ -30,6 +48,7 @@ namespace FourD
             if (model == null) model = Undo.AddComponent<Model4D>(go);
             Undo.RecordObject(model, "Convert to 4D");
             model.conversion = mode;
+            model.animated = go.GetComponentInChildren<Animator>() != null || go.GetComponentInChildren<Animation>() != null;
             EditorUtility.SetDirty(model);
         }
 

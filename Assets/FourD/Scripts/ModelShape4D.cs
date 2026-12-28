@@ -27,17 +27,13 @@ namespace FourD
         public void Add(Mesh mesh, Matrix4x4 matrix, Material[] materials)
         {
             int first = positions.Count;
-            Vector3[] v = mesh.vertices, n = mesh.normals;
+            mesh.GetVertices(vertexBuffer);
+            mesh.GetNormals(normalBuffer);
+            bool hasNormals = normalBuffer.Count == vertexBuffer.Count;
+            AddVertices(vertexBuffer, normalBuffer, matrix);
             Vector2[] uv = mesh.uv;
-            Matrix4x4 normalMatrix = matrix.inverse.transpose;
+            for (int i = 0; i < vertexBuffer.Count; i++) uvs.Add(uv.Length == vertexBuffer.Count ? uv[i] : Vector2.zero);
             bool flip = matrix.determinant < 0;
-            bool hasNormals = n.Length == v.Length;
-            for (int i = 0; i < v.Length; i++)
-            {
-                positions.Add(matrix.MultiplyPoint3x4(v[i]));
-                normals.Add(hasNormals ? normalMatrix.MultiplyVector(n[i]).normalized : Vector3.zero);
-                uvs.Add(uv.Length == v.Length ? uv[i] : Vector2.zero);
-            }
             for (int s = 0; s < mesh.subMeshCount; s++)
             {
                 if (mesh.GetTopology(s) != MeshTopology.Triangles) continue;
@@ -55,6 +51,20 @@ namespace FourD
                 surfaces.Add(ReadMaterial(materials.Length > 0 ? materials[Mathf.Min(s, materials.Length - 1)] : null));
             }
             if (!hasNormals) for (int i = first; i < normals.Count; i++) normals[i] = normals[i].normalized;
+        }
+
+        static readonly List<Vector3> vertexBuffer = new List<Vector3>(), normalBuffer = new List<Vector3>();
+
+        /// <summary>Adds only points, to move a model whose triangles are already known.</summary>
+        public void AddVertices(List<Vector3> v, List<Vector3> n, Matrix4x4 matrix)
+        {
+            Matrix4x4 normalMatrix = matrix.inverse.transpose;
+            bool hasNormals = n.Count == v.Count;
+            for (int i = 0; i < v.Count; i++)
+            {
+                positions.Add(matrix.MultiplyPoint3x4(v[i]));
+                normals.Add(hasNormals ? normalMatrix.MultiplyVector(n[i]).normalized : Vector3.zero);
+            }
         }
 
         static Surface ReadMaterial(Material m)
@@ -111,20 +121,30 @@ namespace FourD
     /// </summary>
     public class ModelShape4D : Shape4D
     {
-        const int TetraBudget = 150000;
+        const int TetraBudget = 150000, AnimatedTetraBudget = 40000;
 
         public Vector4[] pointNormals;
         public Vector2[] pointUvs;
         public List<ModelSource.Surface> surfaces;
-        public Vector4[] tetraNormals; // true outward directions, used for orientation rather than shading
         public int[] surfaceStart; // first tetrahedron of each surface, plus the total
 
         // Flat ends of an extrusion: the model's whole interior, so they are filled when drawn.
         public int[] capTriangles;
-        public Vector4[] capTriangleNormals;
         public int capOffset; // from a point at the -W end to the same point at the +W end
 
-        public static ModelShape4D Create(string name, ModelSource model, Lift4D mode, float thickness, int layers)
+        // How the 3D model was placed in 4D, so that an animated model can be placed again every frame.
+        Lift4D mode;
+        float half;
+        int layers, rows, vertexCount;
+        bool foldOntoAxis;
+        Vector3 centre;
+        int[] triangles;
+        ModelSource current;
+        Vector4[] tetraNormals; // true outward directions, kept only while the model does not change
+        readonly List<(int a, int b, float f)> curvePoints = new List<(int, int, float)>();
+
+        public static ModelShape4D Create(string name, ModelSource model, Lift4D mode, float thickness, int layers,
+            bool animated = false)
         {
             var bounds = new Bounds();
             bool any = false;
@@ -137,39 +157,93 @@ namespace FourD
             if (!any) return null;
 
             Vector3 centre = bounds.center;
-            if (mode == Lift4D.Revolve) model.ClipToPositiveX(centre.x);
+            // Cutting would change the triangles from frame to frame, so animated models are folded instead.
+            if (mode == Lift4D.Revolve && !animated) model.ClipToPositiveX(centre.x);
 
             int triangleCount = 0;
             foreach (var list in model.triangles) triangleCount += list.Count / 3;
             if (triangleCount == 0) return null;
-            int most = Mathf.Max(4, TetraBudget / (3 * triangleCount));
+            int most = Mathf.Max(4, (animated ? AnimatedTetraBudget : TetraBudget) / (3 * triangleCount));
             layers = mode == Lift4D.Extrude ? 1 : Mathf.Clamp(layers, 4, most);
             bool ring = mode == Lift4D.Revolve;
 
-            var outline = FindOutline(model, bounds, ring);
-
-            // Place a copy of every vertex on each layer.
-            int n = model.positions.Count, rows = ring ? layers : layers + 1;
+            int rows = ring ? layers : layers + 1;
             var shape = new ModelShape4D
             {
-                name = name, surfaces = model.surfaces, slicePoints = new Vector4[n * rows],
-                pointNormals = new Vector4[n * rows], pointUvs = new Vector2[n * rows]
+                name = name, surfaces = model.surfaces, mode = mode, half = thickness * 0.5f, layers = layers, rows = rows,
+                vertexCount = model.positions.Count, foldOntoAxis = ring && animated, centre = centre, current = model
             };
-            float half = thickness * 0.5f;
+            var outline = shape.FindOutline(model, bounds, ring);
+
+            int n = model.positions.Count;
+            shape.slicePoints = new Vector4[n * rows];
+            shape.pointNormals = new Vector4[n * rows];
+            shape.pointUvs = new Vector2[n * rows];
+            for (int row = 0; row < rows; row++)
+                for (int i = 0; i < n; i++) shape.pointUvs[row * n + i] = model.uvs[i];
+            shape.PlacePoints();
+
+            int[] weld = Weld(model.positions, bounds.size.magnitude * 1e-5f);
+            shape.BuildTetrahedra(model, weld, n);
+            if (mode == Lift4D.Extrude) shape.BuildCaps(n);
+            shape.BuildOutline(outline, n, rows, ring);
+            shape.CentreMass(triangleCount);
+            shape.BuildHull(1);
+            if (animated) shape.tetraNormals = null;
+            else shape.current = null;
+            return shape;
+        }
+
+        /// <summary>
+        /// Moves an animated model to a new pose. The source must hold the same vertices, in the same
+        /// order, as when the shape was made.
+        /// </summary>
+        public void Deform(ModelSource pose)
+        {
+            if (pose.positions.Count != vertexCount) return;
+            foreach (var (a, b, f) in curvePoints)
+            {
+                pose.positions.Add(Vector3.Lerp(pose.positions[a], pose.positions[b], f));
+                pose.normals.Add(pose.normals[a]);
+            }
+            current = pose;
+            if (foldOntoAxis)
+            {
+                // Keep the axis in the middle as the model bends from side to side.
+                float min = float.MaxValue, max = float.MinValue;
+                foreach (var p in pose.positions) { min = Mathf.Min(min, p.x); max = Mathf.Max(max, p.x); }
+                centre.x = (min + max) * 0.5f;
+            }
+            PlacePoints();
+        }
+
+        /// <summary>Updates the collision shape after deforming, using a sample of the points.</summary>
+        public void RefreshHull() => BuildHull(Mathf.Max(1, slicePoints.Length / 1500));
+
+        Vector3 SourcePoint(int i)
+        {
+            Vector3 p = current.positions[i] - centre;
+            if (foldOntoAxis && p.x < 0) p.x = 0;
+            return p;
+        }
+
+        // Puts a copy of every vertex on each layer.
+        void PlacePoints()
+        {
+            int n = current.positions.Count;
+            float far = 0;
             for (int row = 0; row < rows; row++)
             {
-                float t = (float)row / layers;
-                float angle = ring ? 2 * Mathf.PI * t : Mathf.PI * (t - 0.5f);
-                float cos = Mathf.Cos(angle), sin = Mathf.Sin(angle);
+                LayerAngle(row, out float cos, out float sin);
                 for (int i = 0; i < n; i++)
                 {
-                    Vector3 p = model.positions[i] - centre, m = model.normals[i];
+                    Vector3 p = SourcePoint(i), m = current.normals[i];
                     Vector4 q, normal;
                     switch (mode)
                     {
                         case Lift4D.Inflate:
                             q = new Vector4(p.x * cos, p.y * cos, p.z * cos, half * sin);
-                            normal = new Vector4(m.x * half * cos, m.y * half * cos, m.z * half * cos, sin * Vector3.Dot(m, p));
+                            normal = new Vector4(m.x * half * cos, m.y * half * cos, m.z * half * cos, sin * Vector3.Dot(m, p)).normalized;
                             break;
                         case Lift4D.Revolve:
                             q = new Vector4(p.x * cos, p.y, p.z, p.x * sin);
@@ -180,19 +254,45 @@ namespace FourD
                             normal = m;
                             break;
                     }
-                    shape.slicePoints[row * n + i] = q;
-                    shape.pointNormals[row * n + i] = normal.normalized;
-                    shape.pointUvs[row * n + i] = model.uvs[i];
+                    q -= massCentre;
+                    far = Mathf.Max(far, q.sqrMagnitude);
+                    slicePoints[row * n + i] = q;
+                    pointNormals[row * n + i] = normal;
                 }
             }
+            outerRadius = Mathf.Sqrt(far);
+        }
 
-            int[] weld = Weld(model.positions, bounds.size.magnitude * 1e-5f);
-            shape.BuildTetrahedra(model, weld, n, layers, rows, mode, half, centre);
-            if (mode == Lift4D.Extrude) shape.BuildCaps(model, n);
-            shape.BuildOutline(outline, n, rows, ring);
-            shape.CentreMass(triangleCount);
-            shape.BuildHull();
-            return shape;
+        void LayerAngle(float row, out float cos, out float sin)
+        {
+            float t = row / layers;
+            float angle = mode == Lift4D.Revolve ? 2 * Mathf.PI * t : Mathf.PI * (t - 0.5f);
+            cos = Mathf.Cos(angle);
+            sin = Mathf.Sin(angle);
+        }
+
+        /// <summary>The outward direction of a tetrahedron. Exact, unlike the smoothed shading normals.</summary>
+        public Vector4 Facing(int tetra)
+        {
+            if (tetraNormals != null) return tetraNormals[tetra];
+
+            // Which way is out, from the triangle it was swept from, halfway between two layers.
+            int triangle = tetra / (3 * layers), row = tetra / 3 % layers;
+            Vector3 a = SourcePoint(triangles[triangle * 3]);
+            Vector3 face = Vector3.Cross(SourcePoint(triangles[triangle * 3 + 1]) - a, SourcePoint(triangles[triangle * 3 + 2]) - a).normalized;
+            LayerAngle(row + 0.5f, out float cos, out float sin);
+            Vector4 outward = face;
+            if (mode == Lift4D.Inflate)
+                outward = new Vector4(face.x * half * cos, face.y * half * cos, face.z * half * cos, sin * Vector3.Dot(face, a));
+            else if (mode == Lift4D.Revolve) outward = new Vector4(face.x * cos, face.y, face.z, face.x * sin);
+            return TetraNormal(tetrahedra[tetra], outward.normalized);
+        }
+
+        public Vector4 CapTriangleNormal(int first)
+        {
+            Vector3 a = slicePoints[capTriangles[first]];
+            return Vector3.Cross((Vector3)slicePoints[capTriangles[first + 1]] - a,
+                (Vector3)slicePoints[capTriangles[first + 2]] - a).normalized;
         }
 
         // Meshes duplicate vertices along texture seams; give those copies one shared number.
@@ -210,21 +310,17 @@ namespace FourD
             return weld;
         }
 
-        void BuildTetrahedra(ModelSource model, int[] weld, int n, int layers, int rows,
-            Lift4D mode, float half, Vector3 centre)
+        void BuildTetrahedra(ModelSource model, int[] weld, int n)
         {
             var tets = new List<Tetra>();
-            var facing = new List<Vector4>();
-            bool ring = mode == Lift4D.Revolve;
+            var all = new List<int>();
             surfaceStart = new int[model.triangles.Count + 1];
             for (int s = 0; s < model.triangles.Count; s++)
             {
                 var list = model.triangles[s];
+                all.AddRange(list);
                 for (int t = 0; t < list.Count; t += 3)
                 {
-                    Vector3 pa = model.positions[list[t]], pb = model.positions[list[t + 1]], pc = model.positions[list[t + 2]];
-                    Vector3 face = Vector3.Cross(pb - pa, pc - pa).normalized;
-                    float height = Vector3.Dot(face, pa - centre);
                     // A consistent corner order makes neighbouring prisms split their shared side alike.
                     int a = list[t], b = list[t + 1], c = list[t + 2];
                     if (weld[a] > weld[b]) (a, b) = (b, a);
@@ -236,22 +332,15 @@ namespace FourD
                         tets.Add(new Tetra { a = lo + a, b = lo + b, c = lo + c, d = hi + c, facet = s });
                         tets.Add(new Tetra { a = lo + a, b = lo + b, c = hi + b, d = hi + c, facet = s });
                         tets.Add(new Tetra { a = lo + a, b = hi + a, c = hi + b, d = hi + c, facet = s });
-
-                        // Which way is out, halfway between the two layers.
-                        float middle = (row + 0.5f) / layers;
-                        float angle = ring ? 2 * Mathf.PI * middle : Mathf.PI * (middle - 0.5f);
-                        float cos = Mathf.Cos(angle), sin = Mathf.Sin(angle);
-                        Vector4 outward = face;
-                        if (mode == Lift4D.Inflate)
-                            outward = new Vector4(face.x * half * cos, face.y * half * cos, face.z * half * cos, sin * height);
-                        else if (ring) outward = new Vector4(face.x * cos, face.y, face.z, face.x * sin);
-                        for (int k = tets.Count - 3; k < tets.Count; k++) facing.Add(TetraNormal(tets[k], outward.normalized));
                     }
                 }
                 surfaceStart[s + 1] = tets.Count;
             }
             tetrahedra = tets.ToArray();
-            tetraNormals = facing.ToArray();
+            triangles = all.ToArray();
+            var facing = new Vector4[tetrahedra.Length];
+            for (int t = 0; t < facing.Length; t++) facing[t] = Facing(t);
+            tetraNormals = facing;
         }
 
         Vector4 TetraNormal(in Tetra t, Vector4 outward)
@@ -269,23 +358,15 @@ namespace FourD
             return n * (Mathf.Sign(Vector4.Dot(n, outward)) / length);
         }
 
-        void BuildCaps(ModelSource model, int n)
+        void BuildCaps(int n)
         {
-            var all = new List<int>();
-            foreach (var list in model.triangles) all.AddRange(list);
-            capTriangles = all.ToArray();
+            capTriangles = triangles;
             capOffset = n;
-            capTriangleNormals = new Vector4[all.Count / 3];
-            for (int t = 0; t < capTriangleNormals.Length; t++)
-            {
-                Vector3 a = model.positions[all[t * 3]], b = model.positions[all[t * 3 + 1]], c = model.positions[all[t * 3 + 2]];
-                capTriangleNormals[t] = Vector3.Cross(b - a, c - a).normalized;
-            }
         }
 
         // Lines for the ghost view: the model's sharp edges or, if it is smooth, the curves where the
         // three planes through its centre cross it. Curve points are appended to the model.
-        static List<Vector2Int> FindOutline(ModelSource model, Bounds bounds, bool ring)
+        List<Vector2Int> FindOutline(ModelSource model, Bounds bounds, bool ring)
         {
             const int MostEdges = 400;
             float size = bounds.size.magnitude, cutX = bounds.center.x + size * 1e-4f;
@@ -328,11 +409,14 @@ namespace FourD
                             {
                                 onEdge[key] = p = model.positions.Count;
                                 float f = di / (di - dj);
+                                curvePoints.Add((i, j, f));
                                 model.positions.Add(Vector3.Lerp(model.positions[i], model.positions[j], f));
                                 model.normals.Add(model.normals[i]);
                                 model.uvs.Add(model.uvs[i]);
                             }
-                            if (from < 0) from = p; else curves.Add(new Vector2Int(from, p));
+                            if (from < 0) from = p;
+                            else if (!ring || model.positions[from].x > cutX || model.positions[p].x > cutX)
+                                curves.Add(new Vector2Int(from, p));
                         }
                     }
             }
@@ -394,7 +478,7 @@ namespace FourD
                         Vector4 a = slicePoints[capTriangles[t] + end * capOffset];
                         Vector4 b = slicePoints[capTriangles[t + 1] + end * capOffset];
                         Vector4 c = slicePoints[capTriangles[t + 2] + end * capOffset];
-                        Simplex(new Vector4(0, 0, 0, a.w), a, b, c, Mathf.Sign(Vector4.Dot(capTriangleNormals[t / 3], a)));
+                        Simplex(new Vector4(0, 0, 0, a.w), a, b, c, Mathf.Sign(Vector4.Dot(CapTriangleNormal(t), a)));
                     }
 
             Vector4 min = Vector4.positiveInfinity, max = Vector4.negativeInfinity;
@@ -417,23 +501,30 @@ namespace FourD
         /// <summary>Where the centre of mass lies relative to the centre of the 3D model's bounds.</summary>
         public Vector4 massCentre;
 
-        void BuildHull()
+        // Every direction made of -1, 0 and 1.
+        static readonly Vector4[] hullNormals = HullNormals();
+        static Vector4[] HullNormals()
         {
             var normals = new List<Vector4>();
-            for (int i = 0; i < 81; i++) // every direction made of -1, 0 and 1
+            for (int i = 0; i < 81; i++)
             {
                 var d = new Vector4(i % 3 - 1, i / 3 % 3 - 1, i / 9 % 3 - 1, i / 27 - 1);
                 if (d.sqrMagnitude > 0) normals.Add(d.normalized);
             }
+            return normals.ToArray();
+        }
+
+        void BuildHull(int stride)
+        {
             var corners = new HashSet<int>();
-            facetNormals = normals.ToArray();
-            facetOffsets = new float[normals.Count];
+            facetNormals = hullNormals;
+            if (facetOffsets.Length != hullNormals.Length) facetOffsets = new float[hullNormals.Length];
             innerRadius = float.MaxValue;
             for (int f = 0; f < facetNormals.Length; f++)
             {
                 float h = float.MinValue;
                 int best = 0;
-                for (int i = 0; i < slicePoints.Length; i++)
+                for (int i = 0; i < slicePoints.Length; i += stride)
                 {
                     float d = Vector4.Dot(facetNormals[f], slicePoints[i]);
                     if (d > h + 1e-5f) { h = d; best = i; }
@@ -447,6 +538,7 @@ namespace FourD
             foreach (int i in corners)
                 if (!unique.Exists(p => (p - slicePoints[i]).sqrMagnitude < 1e-8f)) unique.Add(slicePoints[i]);
             vertices = unique.ToArray();
+            outerRadius = 0;
             foreach (var p in slicePoints) outerRadius = Mathf.Max(outerRadius, p.magnitude);
         }
     }

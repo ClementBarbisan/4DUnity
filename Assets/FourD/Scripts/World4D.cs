@@ -18,13 +18,16 @@ namespace FourD
         [Range(0, 1)] public float friction = 0.45f;
         [Range(0, 3)] public float timeScale = 1f;
         public GhostMode ghosts = GhostMode.Projection;
+        [Range(0, 1)] public float volume = 0.8f;
 
         public readonly View4D view = new View4D();
         public Physics4D Physics { get; private set; }
         public bool GravityOn { get; set; } = true;
         public bool Paused { get; set; }
+        public bool SoundOn { get; set; } = true;
+        public Audio4D Audio { get; private set; }
 
-        const float StepTime = 1f / 200f;
+        const float StepTime = 1f / 200f, GrowTime = 0.35f;
         static readonly float[] Sizes = { 1.0f, 0.95f, 0.85f, 0.8f, 0.55f };
 
         Shape4D[] shapes;
@@ -35,6 +38,7 @@ namespace FourD
 
         /// <summary>Converted 3D models, which can also be thrown.</summary>
         [System.NonSerialized] public readonly List<Model4D> models = new List<Model4D>();
+        [System.NonSerialized] public readonly List<SoundSource4D> sounds = new List<SoundSource4D>();
         float accumulator;
 
         public int ShapeCount => shapes.Length + models.Count;
@@ -54,6 +58,11 @@ namespace FourD
             roomBuffer = CreateLayer("Room", "FourD/Room4D", false);
             ghostBuffer = CreateLayer("Ghosts", "FourD/Ghost4D", false);
             solidLayer = SolidLayer;
+
+            Audio = new GameObject("Audio").AddComponent<Audio4D>();
+            Audio.transform.SetParent(transform, false);
+            Audio.Init(view);
+            foreach (var shape in shapes) Audio.StrikeFor(shape); // now, to avoid a hitch on the first bounce
             ResetWorld();
         }
 
@@ -103,7 +112,7 @@ namespace FourD
                     Random.Range(-0.5f, 0.75f) * roomSize.z, Random.Range(-0.7f, 0.7f) * roomSize.w);
                 Spawn(i % shapes.Length, p, Vector4.zero);
             }
-            foreach (var model in models) model.Spawn();
+            foreach (var model in models) model.Restart();
         }
 
         public Body4D Spawn(int kind, Vector4 position, Vector4 velocity)
@@ -119,6 +128,8 @@ namespace FourD
                 Color.HSVToRGB(Random.value, Random.Range(0.55f, 0.75f), 0.95f))
             {
                 disposable = true,
+                growth = 0,
+                scale = 0.15f,
                 velocity = velocity,
                 rotation = Math4D.RandomRotation(),
                 angularVelocity = Bivector4.Random(2f)
@@ -141,17 +152,45 @@ namespace FourD
             Physics.restitution = bounciness;
             Physics.friction = friction;
             if (!Paused) Simulate(Mathf.Min(Time.deltaTime, 0.04f) * timeScale);
+
+            Physics.impacts.Sort((a, b) => b.speed.CompareTo(a.speed)); // hardest first
+            int played = 0;
+            foreach (var hit in Physics.impacts)
+            {
+                if (played++ < 6) Audio.PlayImpact(hit);
+                float flash = Mathf.Clamp01(hit.speed / 8f);
+                hit.a.flash = Mathf.Max(hit.a.flash, flash);
+                if (hit.b != null) hit.b.flash = Mathf.Max(hit.b.flash, flash);
+            }
+            Physics.impacts.Clear();
+            float fade = Mathf.Exp(-7 * Time.deltaTime);
+            foreach (var body in Physics.bodies) body.flash *= fade;
         }
 
         public void Simulate(float seconds)
         {
             accumulator += seconds;
-            for (; accumulator >= StepTime; accumulator -= StepTime) Physics.Step(StepTime);
+            for (; accumulator >= StepTime; accumulator -= StepTime)
+            {
+                foreach (var model in models) model.Drive(StepTime);
+                foreach (var body in Physics.bodies) Grow(body);
+                Physics.Step(StepTime);
+            }
+        }
+
+        // New bodies swell up to full size instead of appearing at once.
+        static void Grow(Body4D body)
+        {
+            if (body.growth < 0) return;
+            body.growth += StepTime;
+            body.scale = Mathf.SmoothStep(0.15f, 1, body.growth / GrowTime);
+            if (body.growth >= GrowTime) body.growth = -1;
         }
 
         /// <summary>Rebuilds the visible geometry. Called by the player once the camera has moved.</summary>
         public void Render(Vector3 cameraPosition)
         {
+            foreach (var model in models) model.Animate();
             solidBuffer.Clear(); roomBuffer.Clear(); ghostBuffer.Clear();
             foreach (var b in texturedBuffers.Values) b.Clear();
             SliceMesher.AddSlice(roomBuffer, view, room);
@@ -164,6 +203,20 @@ namespace FourD
             }
             solidBuffer.Upload(); roomBuffer.Upload(); ghostBuffer.Upload();
             foreach (var b in texturedBuffers.Values) b.Upload();
+            UpdateSound(cameraPosition);
+        }
+
+        void UpdateSound(Vector3 listener)
+        {
+            Audio.Volume = SoundOn ? volume : 0;
+            Audio.Tick(listener, view.eye.w);
+            foreach (var sound in sounds) sound.Tick(Audio);
+            foreach (var body in Physics.bodies)
+            {
+                bool inSlice = Mathf.Abs(view.Depth(body.position)) < body.OuterRadius;
+                if (inSlice != body.inSlice) Audio.PlayCrossing(body, inSlice);
+                body.inSlice = inSlice;
+            }
         }
     }
 }

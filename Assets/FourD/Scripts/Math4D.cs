@@ -72,6 +72,28 @@ namespace FourD
             return m;
         }
 
+        /// <summary>Rotation by an angle, in radians, in each of the six planes in turn.</summary>
+        public static Matrix4x4 FromPlanes(Bivector4 angles) =>
+            Plane(0, 1, angles.xy) * Plane(0, 2, angles.xz) * Plane(1, 2, angles.yz)
+            * Plane(0, 3, angles.xw) * Plane(1, 3, angles.yw) * Plane(2, 3, angles.zw);
+
+        static Matrix4x4 Plane(int i, int j, float angle)
+        {
+            Matrix4x4 m = Matrix4x4.identity;
+            m[i, i] = m[j, j] = Mathf.Cos(angle);
+            m[i, j] = Mathf.Sin(angle);
+            m[j, i] = -m[i, j];
+            return m;
+        }
+
+        /// <summary>The small rotation leading from one orientation to a nearby one.</summary>
+        public static Bivector4 Difference(Matrix4x4 from, Matrix4x4 to)
+        {
+            Matrix4x4 m = to * from.transpose;
+            return new Bivector4(m.m01 - m.m10, m.m02 - m.m20, m.m03 - m.m30,
+                m.m12 - m.m21, m.m13 - m.m31, m.m23 - m.m32) * 0.5f;
+        }
+
         public static Matrix4x4 RandomRotation()
         {
             Matrix4x4 m = Matrix4x4.identity;
@@ -122,6 +144,20 @@ namespace FourD
             right.Normalize();
             forward = (forward - right * Vector4.Dot(right, forward)).normalized;
             ana = (ana - right * Vector4.Dot(right, ana) - forward * Vector4.Dot(forward, ana)).normalized;
+        }
+
+        /// <summary>Turns part of the way back to the starting orientation. True once it is there.</summary>
+        public bool EaseToStart(float fraction)
+        {
+            // Y never moves, so the other three axes turn like an ordinary 3D rotation.
+            var q = Quaternion.LookRotation(new Vector3(ana.x, ana.z, ana.w), new Vector3(forward.x, forward.z, forward.w));
+            if (Quaternion.Angle(q, Quaternion.identity) < 0.1f) { ResetOrientation(); return true; }
+            q = Quaternion.Slerp(q, Quaternion.identity, fraction);
+            Vector4 Axis(Vector3 v) { v = q * v; return new Vector4(v.x, 0, v.y, v.z); }
+            right = Axis(Vector3.right);
+            forward = Axis(Vector3.up);
+            ana = Axis(Vector3.forward);
+            return false;
         }
 
         public void ResetOrientation()

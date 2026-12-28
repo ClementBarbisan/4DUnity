@@ -13,7 +13,7 @@ namespace FourD
 
         float yaw, pitch;
         int selected;
-        bool showHelp = true;
+        bool showHelp = true, straightening;
         GUIStyle text, heading;
 
         void Start()
@@ -25,6 +25,7 @@ namespace FourD
 
         void ResetView()
         {
+            straightening = false;
             world.view.ResetOrientation();
             world.view.eye = startPosition;
             yaw = pitch = 0;
@@ -77,7 +78,11 @@ namespace FourD
                     model.conversion = (Lift4D)(((int)model.conversion + 1) % 3);
                     model.Rebuild();
                 }
-            if (keys.cKey.wasPressedThisFrame) world.view.ResetOrientation();
+            if (keys.nKey.wasPressedThisFrame) world.SoundOn = !world.SoundOn;
+            if (keys.cKey.wasPressedThisFrame) straightening = true;
+            if (keys.leftArrowKey.isPressed || keys.rightArrowKey.isPressed || keys.upArrowKey.isPressed
+                || keys.downArrowKey.isPressed) straightening = false;
+            if (straightening) straightening = !world.view.EaseToStart(1 - Mathf.Exp(-7 * dt));
             if (keys.hKey.wasPressedThisFrame) showHelp = !showHelp;
             if (keys.rKey.wasPressedThisFrame) { world.ResetWorld(); ResetView(); }
             if (keys.escapeKey.wasPressedThisFrame) Unlock();
@@ -93,6 +98,7 @@ namespace FourD
             Vector2 delta = mouse.delta.ReadValue() * lookSpeed;
             if (mouse.rightButton.isPressed)
             {
+                straightening = false;
                 Quaternion heading = Quaternion.Euler(0, yaw, 0);
                 world.view.RotateIntoAna(heading * Vector3.right, delta.x * Mathf.Deg2Rad);
                 world.view.RotateIntoAna(heading * Vector3.forward, delta.y * Mathf.Deg2Rad);
@@ -105,7 +111,8 @@ namespace FourD
             if (mouse.leftButton.wasPressedThisFrame)
             {
                 Vector4 aim = world.view.Lift(Quaternion.Euler(pitch, yaw, 0) * Vector3.forward);
-                world.Spawn(selected, world.ClampToRoom(world.view.eye + aim * 1.3f, 0.5f), aim * throwSpeed);
+                var thrown = world.Spawn(selected, world.ClampToRoom(world.view.eye + aim * 1.3f, 0.5f), aim * throwSpeed);
+                world.Audio.PlayThrow(thrown);
             }
         }
 
@@ -130,10 +137,10 @@ namespace FourD
                   "<color=#ff9540>E</color> / <color=#5fa8ff>Q</color>   move along the 4th axis (ana / kata)\n" +
                   "Arrows, or right-drag   turn into the 4th axis\nC   undo that turning\n\n" +
                   "1-5   pick a shape, 6-9 a converted model\nLeft click   throw it\n" +
-                  "M   change how models become 4D\nTab   ghost outlines\nG   gravity\nP   pause\nR   restart\nH   hide this\n\n"
+                  "M   change how models become 4D\nTab   ghost outlines\nG   gravity\nN   sound\nP   pause\nR   restart\nH   hide this\n\n"
                 : "H   help\n\n";
             help += $"Shape: {world.ShapeName(selected)}\nGhosts: {world.ghosts}\n" +
-                    $"Gravity: {(world.GravityOn ? "on" : "off")}{(world.Paused ? "   PAUSED" : "")}\n" +
+                    $"Gravity: {(world.GravityOn ? "on" : "off")}   Sound: {(world.SoundOn ? "on" : "off")}{(world.Paused ? "   PAUSED" : "")}\n" +
                     $"Position: {world.view.eye.x:0.0}, {world.view.eye.y:0.0}, {world.view.eye.z:0.0}, w {world.view.eye.w:0.0}\n" +
                     $"Hidden axis is {Mathf.Acos(Mathf.Clamp01(Mathf.Abs(world.view.ana.w))) * Mathf.Rad2Deg:0}° from W";
             var area = new Rect(16, 16, 350, text.CalcHeight(new GUIContent(help), 330) + 16);

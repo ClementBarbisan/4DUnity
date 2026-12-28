@@ -14,6 +14,17 @@ namespace FourD
         public Vector4[] worldVertices;
         /// <summary>Thrown or scattered bodies, which make room for newer ones.</summary>
         public bool disposable;
+        /// <summary>Size relative to the shape, used by animations.</summary>
+        public float scale = 1;
+        /// <summary>Seconds since it appeared if it is still growing to full size, otherwise -1.</summary>
+        public float growth = -1;
+        /// <summary>Brightness left over from the last collision, from 0 to 1.</summary>
+        public float flash;
+        public bool inSlice;
+        public float lastSound = -1, lastCrossing = -1;
+
+        public float OuterRadius => shape.outerRadius * scale;
+        public float InnerRadius => shape.innerRadius * scale;
 
         /// <param name="mass">Zero makes the body kinematic: it moves, but nothing can push it.</param>
         public Body4D(Shape4D shape, Vector4 position, float mass, Color color)
@@ -32,12 +43,12 @@ namespace FourD
 
         public Vector4 ToLocal(Vector4 p)
         {
-            p -= position;
+            p = (p - position) / scale;
             return new Vector4(Vector4.Dot(rotation.GetColumn(0), p), Vector4.Dot(rotation.GetColumn(1), p),
                 Vector4.Dot(rotation.GetColumn(2), p), Vector4.Dot(rotation.GetColumn(3), p));
         }
 
-        public Vector4 ToWorld(Vector4 p) => rotation * p + position;
+        public Vector4 ToWorld(Vector4 p) => rotation * (p * scale) + position;
         public Vector4 VelocityAt(Vector4 offset) => velocity + angularVelocity.Apply(offset);
 
         public void ApplyImpulse(Vector4 impulse, Vector4 offset)
@@ -48,6 +59,7 @@ namespace FourD
 
         public void RefreshVertices()
         {
+            if (worldVertices.Length != shape.vertices.Length) worldVertices = new Vector4[shape.vertices.Length];
             for (int i = 0; i < worldVertices.Length; i++) worldVertices[i] = ToWorld(shape.vertices[i]);
         }
 
@@ -65,6 +77,15 @@ namespace FourD
             public float depth, bounce, normalMass, impulse;
         }
 
+        public struct Impact
+        {
+            public Body4D a, b; // b is null for the room
+            public Vector4 point;
+            public float speed;
+        }
+
+        /// <summary>Collisions since this list was last cleared, for sounds and effects.</summary>
+        public readonly List<Impact> impacts = new List<Impact>();
         public readonly List<Body4D> bodies = new List<Body4D>();
         public Vector4 roomMin, roomMax;
         public Vector4 gravity = new Vector4(0, -9.81f, 0, 0);
@@ -109,7 +130,7 @@ namespace FourD
 
         void CollideRoom(Body4D body)
         {
-            float reach = body.shape.outerRadius;
+            float reach = body.OuterRadius;
             for (int axis = 0; axis < 4; axis++)
                 for (int side = -1; side <= 1; side += 2)
                 {
@@ -135,7 +156,7 @@ namespace FourD
         {
             if (a.invMass == 0 && b.invMass == 0) return;
             Vector4 delta = a.position - b.position;
-            float reach = a.shape.outerRadius + b.shape.outerRadius;
+            float reach = a.OuterRadius + b.OuterRadius;
             float sqr = delta.sqrMagnitude;
             if (sqr > reach * reach) return;
 
@@ -143,7 +164,7 @@ namespace FourD
             {
                 float dist = Mathf.Sqrt(sqr);
                 Vector4 n = dist > 1e-5f ? delta / dist : new Vector4(0, 1, 0, 0);
-                AddContact(a, b, n, b.position + n * b.shape.outerRadius, reach - dist);
+                AddContact(a, b, n, b.position + n * b.OuterRadius, reach - dist);
                 return;
             }
             // Corners of each against cells of the other, plus the inscribed hyperspheres. The latter
@@ -154,20 +175,20 @@ namespace FourD
 
         void CornersAgainstCells(Body4D a, Body4D b)
         {
-            float reach = b.shape.outerRadius * b.shape.outerRadius;
+            float reach = b.OuterRadius * b.OuterRadius;
             foreach (var v in a.worldVertices)
             {
                 if ((v - b.position).sqrMagnitude > reach) continue;
-                float d = b.shape.MaxPlaneDistance(b.ToLocal(v), out int facet);
+                float d = b.shape.MaxPlaneDistance(b.ToLocal(v), out int facet) * b.scale;
                 if (d < 0) AddContact(a, b, b.rotation * b.shape.facetNormals[facet], v, -d);
             }
         }
 
         void InnerSphereAgainstCells(Body4D a, Body4D b)
         {
-            float r = a.shape.innerRadius;
+            float r = a.InnerRadius;
             Vector4 centre = b.ToLocal(a.position);
-            float d = b.shape.MaxPlaneDistance(centre, out int facet);
+            float d = b.shape.MaxPlaneDistance(centre, out int facet) * b.scale;
             if (d > r) return;
             if (d <= 0)
             {
@@ -177,9 +198,9 @@ namespace FourD
             }
             Vector4 closest = b.shape.ClosestPoint(centre);
             Vector4 offset = centre - closest;
-            float dist = offset.magnitude;
+            float dist = offset.magnitude * b.scale;
             if (dist < r && dist > 1e-5f)
-                AddContact(a, b, b.rotation * (offset / dist), b.ToWorld(closest), r - dist);
+                AddContact(a, b, b.rotation * offset.normalized, b.ToWorld(closest), r - dist);
         }
 
         void AddContact(Body4D a, Body4D b, Vector4 normal, Vector4 point, float depth)
@@ -190,6 +211,20 @@ namespace FourD
             c.bounce = approach < -0.6f ? -approach * restitution : 0;
             c.normalMass = 1f / InverseMass(c, normal);
             contacts.Add(c);
+            if (approach < -0.6f) Report(a, b, point, -approach);
+        }
+
+        // Keeps the hardest contact of each touching pair.
+        void Report(Body4D a, Body4D b, Vector4 point, float speed)
+        {
+            var hit = new Impact { a = a, b = b, point = point, speed = speed };
+            for (int i = impacts.Count - 1; i >= 0; i--)
+                if (impacts[i].a == a && impacts[i].b == b || impacts[i].a == b && impacts[i].b == a)
+                {
+                    if (impacts[i].speed < speed) impacts[i] = hit;
+                    return;
+                }
+            if (impacts.Count < 64) impacts.Add(hit);
         }
 
         static Vector4 RelativeVelocity(in Contact c) =>

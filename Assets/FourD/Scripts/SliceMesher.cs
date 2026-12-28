@@ -56,11 +56,19 @@ namespace FourD
         static Vector3[] projected = new Vector3[64];
         static float[] depths = new float[64];
 
+        /// <summary>Brightens a colour for a moment after a collision.</summary>
+        public static Color Lit(Body4D body, Color color)
+        {
+            Color c = Color.Lerp(color, Color.white, body.flash * 0.6f);
+            c.a = color.a;
+            return c;
+        }
+
         /// <summary>Intersects a body with the observer's hyperplane.</summary>
         public static void AddSlice(MeshBuffer buffer, View4D view, Body4D body)
         {
             float centreDepth = view.Depth(body.position);
-            if (Mathf.Abs(centreDepth) >= body.shape.outerRadius) return;
+            if (Mathf.Abs(centreDepth) >= body.OuterRadius) return;
             if (body.shape.isSphere) { AddSphereSlice(buffer, view, body, centreDepth); return; }
 
             var shape = body.shape;
@@ -73,7 +81,7 @@ namespace FourD
                 depths[i] = view.Depth(world);
             }
 
-            Color.RGBToHSV(body.color, out float h, out float s, out float v);
+            Color.RGBToHSV(Lit(body, body.color), out float h, out float s, out float v);
             int facet = -1;
             Vector3 normal = Vector3.up;
             Color color = body.color;
@@ -125,11 +133,11 @@ namespace FourD
         static void AddSphereSlice(MeshBuffer buffer, View4D view, Body4D body, float depth)
         {
             const int Rings = 16, Segments = 28;
-            float R = body.shape.outerRadius;
+            float R = body.OuterRadius;
             float r = Mathf.Sqrt(R * R - depth * depth);
             Vector3 centre = view.Project(body.position);
             Vector4 centre4 = body.position - view.ana * depth;
-            Color color = body.color;
+            Color color = Lit(body, body.color);
             color.a = 0; // tells the shader to draw the ball pattern
             int first = buffer.positions.Count;
             for (int i = 0; i <= Rings; i++)
@@ -139,7 +147,7 @@ namespace FourD
                 {
                     float around = 2 * Mathf.PI * j / Segments;
                     var n = new Vector3(Mathf.Sin(polar) * Mathf.Cos(around), Mathf.Cos(polar), Mathf.Sin(polar) * Mathf.Sin(around));
-                    buffer.Add(centre + n * r, n, color, body.ToLocal(centre4 + view.Lift(n * r)) / R);
+                    buffer.Add(centre + n * r, n, color, body.ToLocal(centre4 + view.Lift(n * r)) / body.shape.outerRadius);
                 }
             }
             for (int i = 0; i < Rings; i++)
@@ -206,7 +214,7 @@ namespace FourD
             Vector3 q = view.Project(p);
             if (!perspective) return q;
             Vector3 centre = view.Project(body.position);
-            float focus = body.shape.outerRadius * 2.2f;
+            float focus = body.OuterRadius * 2.2f;
             float scale = focus / (focus + view.Depth(p) - view.Depth(body.position));
             return centre + (q - centre) * scale;
         }

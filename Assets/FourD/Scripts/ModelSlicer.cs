@@ -22,13 +22,17 @@ namespace FourD
         {
             var shape = (ModelShape4D)body.shape;
             float offset = view.Depth(body.position);
-            if (Mathf.Abs(offset) >= shape.outerRadius) return;
+            if (Mathf.Abs(offset) >= body.OuterRadius) return;
 
             Matrix4x4 toLocal = body.rotation.transpose;
             Vector4 hidden = toLocal * view.ana;
             rowX = toLocal * view.right;
             rowY = toLocal * new Vector4(0, 1, 0, 0);
             rowZ = toLocal * view.forward;
+            hidden *= body.scale;
+            rowX *= body.scale;
+            rowY *= body.scale;
+            rowZ *= body.scale;
             origin = view.Project(body.position);
 
             var points = shape.slicePoints;
@@ -43,23 +47,27 @@ namespace FourD
             {
                 var surface = shape.surfaces[s];
                 var buffer = layers(surface.texture);
+                Color color = SliceMesher.Lit(body, surface.color);
                 for (int t = shape.surfaceStart[s]; t < shape.surfaceStart[s + 1]; t++)
-                    CutTetra(buffer, shape, shape.tetrahedra[t], shape.tetraNormals[t], surface.color);
+                    CutTetra(buffer, shape, t, color);
             }
             if (shape.capTriangles != null)
             {
-                FillCap(layers(null), shape, 0, new Vector4(0, 0, 0, -1));
-                FillCap(layers(null), shape, shape.capOffset, new Vector4(0, 0, 0, 1));
+                Color color = SliceMesher.Lit(body, shape.surfaces[0].color);
+                FillCap(layers(null), shape, 0, new Vector4(0, 0, 0, -1), color);
+                FillCap(layers(null), shape, shape.capOffset, new Vector4(0, 0, 0, 1), color);
             }
         }
 
         static Vector3 Rotate(Vector4 v) => new Vector3(Vector4.Dot(rowX, v), Vector4.Dot(rowY, v), Vector4.Dot(rowZ, v));
 
-        static void CutTetra(MeshBuffer buffer, ModelShape4D shape, in Shape4D.Tetra t, Vector4 facing, Color color)
+        static void CutTetra(MeshBuffer buffer, ModelShape4D shape, int index, Color color)
         {
+            ref readonly var t = ref shape.tetrahedra[index];
             int a = t.a, b = t.b, c = t.c, d = t.d;
             int mask = (depths[a] >= 0 ? 1 : 0) | (depths[b] >= 0 ? 2 : 0) | (depths[c] >= 0 ? 4 : 0) | (depths[d] >= 0 ? 8 : 0);
             if (mask == 0 || mask == 15) return;
+            Vector4 facing = shape.Facing(index);
             if (mask > 7) mask = 15 - mask; // now d is always on the "other" side
             switch (mask)
             {
@@ -93,7 +101,7 @@ namespace FourD
 
         // The end of an extrusion is a solid copy of the 3D model, so slicing it gives a flat, possibly
         // concave region. Collect its outline, then fill it with horizontal trapezoids.
-        static void FillCap(MeshBuffer buffer, ModelShape4D shape, int offset, Vector4 capNormal)
+        static void FillCap(MeshBuffer buffer, ModelShape4D shape, int offset, Vector4 capNormal, Color color)
         {
             Vector3 n = Rotate(capNormal);
             if (n.sqrMagnitude < 1e-8f) return; // the slice is parallel to the cap
@@ -115,7 +123,7 @@ namespace FourD
                 Vector2 p2 = new Vector2(Vector3.Dot(p, u), Vector3.Dot(p, v));
                 Vector2 q2 = new Vector2(Vector3.Dot(q, u), Vector3.Dot(q, v));
                 if (p2.y == q2.y) continue;
-                Vector3 outward = Rotate(shape.capTriangleNormals[t / 3]);
+                Vector3 outward = Rotate(shape.CapTriangleNormal(t));
                 Vector2 low = p2.y < q2.y ? p2 : q2, high = p2.y < q2.y ? q2 : p2;
                 segments.Add(new Segment { low = low, high = high, winding = Vector3.Dot(outward, u) * (high.y - low.y)
                     - Vector3.Dot(outward, v) * (high.x - low.x) < 0 ? 1 : -1 });
@@ -124,7 +132,6 @@ namespace FourD
             }
             levels.Sort();
 
-            Color color = shape.surfaces[0].color;
             Vector3 Lift(float x, float y) => u * x + v * y + n * plane;
             for (int i = 0; i + 1 < levels.Count; i++)
             {
