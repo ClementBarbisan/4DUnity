@@ -145,8 +145,8 @@ namespace FourD
         public void PlayImpact(in Physics4D.Impact hit)
         {
             float strength = Mathf.Clamp01(hit.speed / 9f);
-            Ring(hit.a, hit.point, strength);
-            if (hit.b != null) Ring(hit.b, hit.point, strength);
+            if (!hit.a.hidden) Ring(hit.a, hit.point, strength);
+            if (hit.b != null && !hit.b.hidden) Ring(hit.b, hit.point, strength);
             else Play(knock, hit.point, null, strength * 0.5f, Random.Range(0.92f, 1.08f));
         }
 

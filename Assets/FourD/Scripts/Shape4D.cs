@@ -41,7 +41,7 @@ namespace FourD
             }
         }
 
-        static Shape4D Hypersphere(float r) => new Shape4D
+        public static Shape4D Hypersphere(float r) => new Shape4D
         {
             name = "Hypersphere",
             isSphere = true,
@@ -212,7 +212,7 @@ namespace FourD
             return best;
         }
 
-        static readonly Vector4[] corrections = new Vector4[96];
+        static readonly Vector4[] corrections = new Vector4[128];
 
         /// <summary>Closest point of the solid to an outside point (Dykstra's projection).</summary>
         public Vector4 ClosestPoint(Vector4 p)

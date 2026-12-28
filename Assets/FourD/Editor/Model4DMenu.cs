@@ -29,6 +29,13 @@ namespace FourD
             if (go != null && go.GetComponent<SoundSource4D>() == null) Undo.AddComponent<SoundSource4D>(go);
         }
 
+        [MenuItem("GameObject/4D/Add 4D Collider", false, 32)]
+        static void AddCollider(MenuCommand c)
+        {
+            var go = Target(c);
+            if (go != null) Undo.AddComponent<Collider4D>(go);
+        }
+
         // Unity runs a command once per selected object, each time passing that object.
         static GameObject Target(MenuCommand command) => command.context as GameObject ?? Selection.activeGameObject;
 

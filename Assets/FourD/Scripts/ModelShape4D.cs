@@ -218,7 +218,12 @@ namespace FourD
         }
 
         /// <summary>Updates the collision shape after deforming, using a sample of the points.</summary>
-        public void RefreshHull() => BuildHull(Mathf.Max(1, slicePoints.Length / 1500));
+        public void RefreshHull()
+        {
+            BuildHull(Mathf.Max(1, slicePoints.Length / 1500));
+            if (pieces == null) return;
+            foreach (var piece in pieces) FitPiece(piece, Mathf.Max(1, piece.points.Length / 250));
+        }
 
         Vector3 SourcePoint(int i)
         {
@@ -514,32 +519,190 @@ namespace FourD
             return normals.ToArray();
         }
 
+        /// <summary>The directions every fitted hull has in common, and which of them are next to each other.</summary>
+        public static Vector4[] CommonNormals => hullNormals;
+        public static readonly List<Vector2Int> CommonNeighbours = FindNeighbours();
+        static List<Vector2Int> FindNeighbours()
+        {
+            var result = new List<Vector2Int>();
+            for (int i = 0; i < hullNormals.Length; i++)
+                for (int j = i + 1; j < hullNormals.Length; j++)
+                    if (Vector4.Dot(hullNormals[i], hullNormals[j]) > 0.7f) result.Add(new Vector2Int(i, j));
+            return result;
+        }
+
+        const int SurfaceNormals = 24;
+
+        // The common directions plus the most distinct ones among the model's own surfaces, so that its
+        // flat sides are matched exactly. Uses the given tetrahedra, or all of them.
+        Vector4[] ChooseNormals(int[] subset)
+        {
+            int count = subset?.Length ?? tetrahedra.Length, step = Mathf.Max(1, count / 200);
+            var candidates = new List<Vector4>();
+            for (int i = 0; i < count; i += step) candidates.Add(Facing(subset != null ? subset[i] : i));
+            var closeness = new float[candidates.Count];
+            var result = new List<Vector4>(hullNormals);
+            for (int i = 0; i < closeness.Length; i++)
+            {
+                closeness[i] = -1;
+                foreach (var n in hullNormals) closeness[i] = Mathf.Max(closeness[i], Vector4.Dot(n, candidates[i]));
+            }
+            for (int k = 0; k < SurfaceNormals; k++)
+            {
+                int best = -1;
+                for (int i = 0; i < closeness.Length; i++)
+                    if (candidates[i].sqrMagnitude > 0.9f && (best < 0 || closeness[i] < closeness[best])) best = i;
+                if (best < 0 || closeness[best] > 0.9995f) break;
+                Vector4 chosen = candidates[best];
+                result.Add(chosen);
+                for (int i = 0; i < closeness.Length; i++)
+                    closeness[i] = Mathf.Max(closeness[i], Vector4.Dot(chosen, candidates[i]));
+            }
+            return result.ToArray();
+        }
+
         void BuildHull(int stride)
         {
-            var corners = new HashSet<int>();
-            facetNormals = hullNormals;
-            if (facetOffsets.Length != hullNormals.Length) facetOffsets = new float[hullNormals.Length];
-            innerRadius = float.MaxValue;
-            for (int f = 0; f < facetNormals.Length; f++)
-            {
-                float h = float.MinValue;
-                int best = 0;
-                for (int i = 0; i < slicePoints.Length; i += stride)
-                {
-                    float d = Vector4.Dot(facetNormals[f], slicePoints[i]);
-                    if (d > h + 1e-5f) { h = d; best = i; }
-                }
-                facetOffsets[f] = h;
-                innerRadius = Mathf.Min(innerRadius, h);
-                corners.Add(best);
-            }
-            innerRadius = Mathf.Max(innerRadius, 0.001f);
-            var unique = new List<Vector4>();
-            foreach (int i in corners)
-                if (!unique.Exists(p => (p - slicePoints[i]).sqrMagnitude < 1e-8f)) unique.Add(slicePoints[i]);
-            vertices = unique.ToArray();
+            FitHull(this, ChooseNormals(null), null, stride, Vector4.zero);
             outerRadius = 0;
             foreach (var p in slicePoints) outerRadius = Mathf.Max(outerRadius, p.magnitude);
+        }
+
+        static readonly int[] support = new int[80 + SurfaceNormals];
+
+        // Wraps a shape around some of the points (all of them if none are given), measured from an origin.
+        void FitHull(Shape4D hull, Vector4[] normals, int[] subset, int stride, Vector4 origin)
+        {
+            int count = subset?.Length ?? slicePoints.Length;
+            hull.facetNormals = normals;
+            if (hull.facetOffsets.Length != normals.Length) hull.facetOffsets = new float[normals.Length];
+            hull.innerRadius = float.MaxValue;
+            for (int f = 0; f < normals.Length; f++)
+            {
+                Vector4 normal = normals[f];
+                float h = float.MinValue;
+                for (int i = 0; i < count; i += stride)
+                {
+                    int point = subset != null ? subset[i] : i;
+                    float d = Vector4.Dot(normal, slicePoints[point]);
+                    if (d > h + 1e-5f) { h = d; support[f] = point; }
+                }
+                hull.facetOffsets[f] = h - Vector4.Dot(normal, origin);
+                hull.innerRadius = Mathf.Min(hull.innerRadius, hull.facetOffsets[f]);
+            }
+            hull.innerRadius = Mathf.Max(hull.innerRadius, 0.001f);
+
+            var unique = new List<Vector4>();
+            for (int f = 0; f < normals.Length; f++)
+            {
+                Vector4 p = slicePoints[support[f]] - origin;
+                if (!unique.Exists(q => (p - q).sqrMagnitude < 1e-8f)) unique.Add(p);
+            }
+            hull.vertices = unique.ToArray();
+        }
+
+        /// <summary>A convex part of the model, measured from its own centre.</summary>
+        public class Piece
+        {
+            public readonly Shape4D shape = new Shape4D();
+            public Vector4 centre;
+            public int[] points, tetras;
+        }
+
+        List<Piece> pieces;
+        int requestedPieces;
+
+        /// <summary>
+        /// Divides the model's surface into neighbouring patches and wraps each in its own hull, so that
+        /// hollows and holes stay open.
+        /// </summary>
+        public List<Piece> Split(int count)
+        {
+            if (pieces != null && requestedPieces == count) return pieces;
+            requestedPieces = count;
+
+            // Group sample points spread over the surface by which of the moving centres is nearest.
+            var centroids = new Vector4[tetrahedra.Length];
+            for (int i = 0; i < centroids.Length; i++)
+            {
+                var t = tetrahedra[i];
+                centroids[i] = (slicePoints[t.a] + slicePoints[t.b] + slicePoints[t.c] + slicePoints[t.d]) * 0.25f;
+            }
+            int step = Mathf.Max(1, centroids.Length / 3000);
+            count = Mathf.Clamp(count, 1, (centroids.Length + step - 1) / step);
+            var centres = new Vector4[count];
+            centres[0] = centroids[0];
+            for (int k = 1; k < count; k++) // start with points far apart
+            {
+                float far = -1;
+                for (int i = 0; i < centroids.Length; i += step)
+                {
+                    float d = Nearest(centres, k, centroids[i], out _);
+                    if (d > far) { far = d; centres[k] = centroids[i]; }
+                }
+            }
+            var sums = new Vector4[count];
+            var members = new int[count];
+            for (int pass = 0; pass < 12; pass++)
+            {
+                System.Array.Clear(sums, 0, count);
+                System.Array.Clear(members, 0, count);
+                for (int i = 0; i < centroids.Length; i += step)
+                {
+                    Nearest(centres, count, centroids[i], out int k);
+                    sums[k] += centroids[i];
+                    members[k]++;
+                }
+                for (int k = 0; k < count; k++) if (members[k] > 0) centres[k] = sums[k] / members[k];
+            }
+
+            // Whole tetrahedra are shared out, corners included, so neighbours overlap and leave no gap.
+            var points = new HashSet<int>[count];
+            var tetras = new List<int>[count];
+            for (int k = 0; k < count; k++) { points[k] = new HashSet<int>(); tetras[k] = new List<int>(); }
+            for (int i = 0; i < centroids.Length; i++)
+            {
+                Nearest(centres, count, centroids[i], out int k);
+                var t = tetrahedra[i];
+                tetras[k].Add(i);
+                points[k].Add(t.a); points[k].Add(t.b); points[k].Add(t.c); points[k].Add(t.d);
+            }
+            pieces = new List<Piece>();
+            for (int k = 0; k < count; k++)
+            {
+                var set = points[k];
+                if (set.Count == 0) continue;
+                var piece = new Piece { points = new int[set.Count], tetras = tetras[k].ToArray() };
+                set.CopyTo(piece.points);
+                FitPiece(piece, 1);
+                pieces.Add(piece);
+            }
+            return pieces;
+        }
+
+        static float Nearest(Vector4[] centres, int count, Vector4 p, out int index)
+        {
+            float best = float.MaxValue;
+            index = 0;
+            for (int k = 0; k < count; k++)
+            {
+                float d = (centres[k] - p).sqrMagnitude;
+                if (d < best) { best = d; index = k; }
+            }
+            return best;
+        }
+
+        void FitPiece(Piece piece, int stride)
+        {
+            Vector4 centre = Vector4.zero;
+            int used = 0;
+            for (int i = 0; i < piece.points.Length; i += stride) { centre += slicePoints[piece.points[i]]; used++; }
+            piece.centre = centre / used;
+            piece.shape.name = name;
+            FitHull(piece.shape, ChooseNormals(piece.tetras), piece.points, stride, piece.centre);
+            piece.shape.outerRadius = 0;
+            foreach (int i in piece.points)
+                piece.shape.outerRadius = Mathf.Max(piece.shape.outerRadius, (slicePoints[i] - piece.centre).magnitude);
         }
     }
 }

@@ -26,6 +26,13 @@ namespace FourD
         public bool Paused { get; set; }
         public bool SoundOn { get; set; } = true;
         public Audio4D Audio { get; private set; }
+        public bool ShowColliders { get; set; }
+
+        /// <summary>The player's own body: an invisible hypersphere around the camera.</summary>
+        public Body4D PlayerBody { get; private set; }
+        /// <summary>Whether the player bumps into things or passes through them.</summary>
+        public bool PlayerSolid { get; set; }
+        public const float PlayerRadius = 0.3f;
 
         const float StepTime = 1f / 200f, GrowTime = 0.35f;
         static readonly float[] Sizes = { 1.0f, 0.95f, 0.85f, 0.8f, 0.55f };
@@ -38,8 +45,12 @@ namespace FourD
 
         /// <summary>Converted 3D models, which can also be thrown.</summary>
         [System.NonSerialized] public readonly List<Model4D> models = new List<Model4D>();
+        /// <summary>Obstacles: colliders that do not belong to a model.</summary>
+        [System.NonSerialized] public readonly List<Collider4D> colliders = new List<Collider4D>();
         [System.NonSerialized] public readonly List<SoundSource4D> sounds = new List<SoundSource4D>();
         float accumulator;
+        readonly Dictionary<(Collider4D, Body4D), float> touching = new Dictionary<(Collider4D, Body4D), float>();
+        readonly List<(Collider4D, Body4D)> touchChanges = new List<(Collider4D, Body4D)>();
 
         public int ShapeCount => shapes.Length + models.Count;
         Shape4D GetShape(int kind) => kind < shapes.Length ? shapes[kind] : models[kind - shapes.Length].Shape;
@@ -53,6 +64,8 @@ namespace FourD
             var half = new Vector4(roomSize.x, roomSize.y * 0.5f, roomSize.z, roomSize.w);
             room = new Body4D(Shape4D.Box("Room", half), new Vector4(0, half.y, 0, 0), 0, Color.white);
             Physics = new Physics4D { roomMin = room.position - half, roomMax = room.position + half };
+
+            PlayerBody = new Body4D(Shape4D.Hypersphere(PlayerRadius), Vector4.zero, 0, Color.white) { hidden = true };
 
             solidBuffer = CreateLayer("Slices", "FourD/Slice4D", true);
             roomBuffer = CreateLayer("Room", "FourD/Room4D", false);
@@ -113,12 +126,13 @@ namespace FourD
                 Spawn(i % shapes.Length, p, Vector4.zero);
             }
             foreach (var model in models) model.Restart();
+            foreach (var c in colliders) c.Spawn();
         }
 
         public Body4D Spawn(int kind, Vector4 position, Vector4 velocity)
         {
             var shape = GetShape(kind);
-            while (Physics.bodies.Count >= maxBodies)
+            while (Physics.bodies.FindAll(b => !b.hidden).Count >= maxBodies)
             {
                 int oldest = Physics.bodies.FindIndex(b => b.disposable);
                 if (oldest < 0) break;
@@ -134,7 +148,11 @@ namespace FourD
                 rotation = Math4D.RandomRotation(),
                 angularVelocity = Bivector4.Random(2f)
             };
-            if (shape is ModelShape4D model) body.color = model.surfaces[0].color;
+            if (kind >= shapes.Length)
+            {
+                body.color = ((ModelShape4D)shape).surfaces[0].color;
+                models[kind - shapes.Length].AttachColliders(body);
+            }
             Physics.bodies.Add(body);
             return body;
         }
@@ -170,12 +188,63 @@ namespace FourD
         public void Simulate(float seconds)
         {
             accumulator += seconds;
-            for (; accumulator >= StepTime; accumulator -= StepTime)
+            int steps = (int)(accumulator / StepTime);
+            if (steps == 0) return;
+            accumulator -= steps * StepTime;
+
+            float duration = steps * StepTime;
+            foreach (var c in colliders) c.Follow(duration);
+            bool present = Physics.bodies.Contains(PlayerBody);
+            if (PlayerSolid && !present) { PlayerBody.position = view.eye; Physics.bodies.Add(PlayerBody); }
+            if (!PlayerSolid && present) Physics.bodies.Remove(PlayerBody);
+            PlayerBody.MoveTo(view.eye, Matrix4x4.identity, duration);
+
+            for (int i = 0; i < steps; i++)
             {
                 foreach (var model in models) model.Drive(StepTime);
                 foreach (var body in Physics.bodies) Grow(body);
                 Physics.Step(StepTime);
             }
+            RaiseTouchEvents(duration);
+        }
+
+        // Tells colliders what began or stopped touching them. A touch lasts a moment longer than the
+        // contact, so that something rolling or rattling does not keep starting and stopping.
+        void RaiseTouchEvents(float duration)
+        {
+            const float Linger = 0.1f;
+            touchChanges.Clear();
+            foreach (var pair in Physics.touches)
+            {
+                if (!touching.ContainsKey(pair)) touchChanges.Add(pair);
+                touching[pair] = Linger + duration;
+            }
+            Physics.touches.Clear();
+            int entered = touchChanges.Count;
+            foreach (var pair in new List<(Collider4D, Body4D)>(touching.Keys))
+                if ((touching[pair] -= duration) <= 0) touchChanges.Add(pair);
+            for (int i = entered; i < touchChanges.Count; i++) touching.Remove(touchChanges[i]);
+
+            // Copied first, since a listener may add or remove bodies.
+            var changes = touchChanges.ToArray();
+            for (int i = 0; i < changes.Length; i++)
+            {
+                var (target, body) = changes[i];
+                if (target == null) continue;
+                if (i < entered) target.onEnter.Invoke(body); else target.onExit.Invoke(body);
+            }
+        }
+
+        /// <summary>Moves the player through 4D space, stopping at whatever is solid.</summary>
+        public void MovePlayer(Vector4 movement)
+        {
+            int parts = PlayerSolid ? Mathf.Clamp(Mathf.CeilToInt(movement.magnitude / 0.1f), 1, 20) : 1;
+            for (int i = 0; i < parts; i++)
+            {
+                view.eye = ClampToRoom(view.eye + movement / parts, PlayerRadius);
+                if (PlayerSolid) view.eye = Physics.PushOut(view.eye, PlayerRadius, PlayerBody);
+            }
+            view.eye = ClampToRoom(view.eye, PlayerRadius);
         }
 
         // New bodies swell up to full size instead of appearing at once.
@@ -196,9 +265,12 @@ namespace FourD
             SliceMesher.AddSlice(roomBuffer, view, room);
             foreach (var body in Physics.bodies)
             {
+                if (ShowColliders && body != PlayerBody)
+                    foreach (var part in body.parts) SliceMesher.AddOutline(ghostBuffer, view, part, cameraPosition);
+                if (body.hidden) continue;
                 if (body.shape is ModelShape4D) ModelSlicer.AddSlice(solidLayer, view, body);
                 else SliceMesher.AddSlice(solidBuffer, view, body);
-                if (ghosts != GhostMode.Off)
+                if (ghosts != GhostMode.Off && !ShowColliders)
                     SliceMesher.AddGhost(ghostBuffer, view, body, cameraPosition, ghosts == GhostMode.Perspective);
             }
             solidBuffer.Upload(); roomBuffer.Upload(); ghostBuffer.Upload();
@@ -213,6 +285,7 @@ namespace FourD
             foreach (var sound in sounds) sound.Tick(Audio);
             foreach (var body in Physics.bodies)
             {
+                if (body.hidden) continue;
                 bool inSlice = Mathf.Abs(view.Depth(body.position)) < body.OuterRadius;
                 if (inSlice != body.inSlice) Audio.PlayCrossing(body, inSlice);
                 body.inSlice = inSlice;

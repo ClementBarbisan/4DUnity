@@ -94,14 +94,38 @@ namespace FourD
             home = transform.TransformPoint(centreOffset);
             home.w = w;
             home += shape.massCentre;
+            fromRoot = home - (Vector4)transform.position;
             body = new Body4D(shape, home, physics && motion == null ? shape.hypervolume : 0, Color.white)
                 { angularVelocity = spin };
             body.color = shape.surfaces[0].color;
+            AttachColliders(body);
             world.Physics.bodies.Add(body);
         }
 
         Vector3 centreOffset;
-        Vector4 home;
+        Vector4 home, fromRoot;
+        readonly List<Collider4D> colliders = new List<Collider4D>();
+
+        /// <summary>Rebuilds the collision parts after a Collider4D was added, removed or changed.</summary>
+        public void RefreshColliders() { if (body != null) AttachColliders(body); }
+
+        /// <summary>
+        /// Gives a body this model's Collider4D shapes. The automatic shape is kept unless one of them is solid.
+        /// </summary>
+        public void AttachColliders(Body4D target)
+        {
+            target.model = this;
+            var list = new List<Part4D>();
+            GetComponentsInChildren(colliders);
+            colliders.RemoveAll(c => !c.isActiveAndEnabled || c.GetComponentInParent<Model4D>() != this);
+            if (!colliders.Exists(c => !c.isTrigger)) list.Add(new Part4D(shape));
+            foreach (var c in colliders) c.AddParts(list, shape, Origin);
+            target.parts = list.ToArray();
+            target.Refresh();
+        }
+
+        // Where the body's centre lies in the scene, going by the object rather than the moving body.
+        Vector4 Origin => (Vector4)transform.position + fromRoot;
 
         /// <summary>Starts again from the beginning, as when the room is reset.</summary>
         public void Restart()
@@ -147,6 +171,8 @@ namespace FourD
                 pose.AddVertices(part.vertices, part.normals, toRoot * part.transform.localToWorldMatrix);
             }
             shape.Deform(pose);
+            foreach (var part in body.parts)
+                if (part.owner != null && part.owner.transform != transform) part.owner.Place(part, Origin);
 
             hullTimer -= Time.deltaTime;
             if (hullTimer > 0) return;

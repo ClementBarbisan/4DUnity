@@ -193,14 +193,74 @@ namespace FourD
                     camera, perspective, 1f);
         }
 
+        /// <summary>Draws the edges of a collision part: green if solid, yellow for a trigger.</summary>
+        public static void AddOutline(MeshBuffer buffer, View4D view, Part4D part, Vector3 camera)
+        {
+            Color tint = part.trigger ? new Color(1, 0.85f, 0.2f) : new Color(0.35f, 1, 0.35f);
+            void Line(Vector4 a, Vector4 b) => AddLine(buffer, view.Project(a), view.Project(b),
+                Fade(tint, view.Depth(a)), Fade(tint, view.Depth(b)), camera);
+            var shape = part.shape;
+            if (shape.isSphere)
+            {
+                const int Segments = 24;
+                for (int i = 0; i < 4; i++)
+                    for (int j = i + 1; j < 4; j++)
+                        for (int s = 0; s < Segments; s++) Line(Circle(i, j, s), Circle(i, j, s + 1));
+                Vector4 Circle(int i, int j, int s)
+                {
+                    float angle = 2 * Mathf.PI * s / Segments;
+                    Vector4 p = Vector4.zero;
+                    p[i] = Mathf.Cos(angle) * shape.outerRadius;
+                    p[j] = Mathf.Sin(angle) * shape.outerRadius;
+                    return part.ToWorld(p);
+                }
+            }
+            else if (shape.edges.Length > 0 && !(shape is ModelShape4D))
+                foreach (var e in shape.edges) Line(part.ToWorld(shape.slicePoints[e.x]), part.ToWorld(shape.slicePoints[e.y]));
+            else
+            {
+                // A fitted hull only knows its corners. Find the outermost one in each of many directions,
+                // and join those of neighbouring directions into a cage.
+                var normals = ModelShape4D.CommonNormals;
+                for (int f = 0; f < normals.Length; f++)
+                {
+                    float best = float.MinValue;
+                    for (int i = 0; i < shape.vertices.Length; i++)
+                    {
+                        float d = Vector4.Dot(normals[f], shape.vertices[i]);
+                        if (d > best + 1e-5f) { best = d; outermost[f] = i; }
+                    }
+                }
+                drawn.Clear();
+                foreach (var pair in ModelShape4D.CommonNeighbours)
+                {
+                    int a = Mathf.Min(outermost[pair.x], outermost[pair.y]), b = Mathf.Max(outermost[pair.x], outermost[pair.y]);
+                    if (a != b && drawn.Add((a, b))) Line(part.ToWorld(shape.vertices[a]), part.ToWorld(shape.vertices[b]));
+                }
+            }
+        }
+
+        static readonly int[] outermost = new int[80];
+        static readonly HashSet<(int, int)> drawn = new HashSet<(int, int)>();
+
+        static Color Fade(Color color, float depth)
+        {
+            color.a = 0.9f / (1 + depth * depth * 1.5f);
+            return color;
+        }
+
         static void AddLine(MeshBuffer buffer, View4D view, Body4D body, Vector4 from, Vector4 to,
             Vector3 camera, bool perspective, float strength)
         {
-            Vector3 a = GhostPoint(view, body, from, perspective), b = GhostPoint(view, body, to, perspective);
+            AddLine(buffer, GhostPoint(view, body, from, perspective), GhostPoint(view, body, to, perspective),
+                DepthColor(view.Depth(from), strength), DepthColor(view.Depth(to), strength), camera);
+        }
+
+        static void AddLine(MeshBuffer buffer, Vector3 a, Vector3 b, Color ca, Color cb, Vector3 camera)
+        {
             Vector3 side = Vector3.Cross(b - a, (a + b) * 0.5f - camera).normalized;
             Vector3 wa = side * (0.004f + 0.0012f * Vector3.Distance(a, camera));
             Vector3 wb = side * (0.004f + 0.0012f * Vector3.Distance(b, camera));
-            Color ca = DepthColor(view.Depth(from), strength), cb = DepthColor(view.Depth(to), strength);
             int i = buffer.Add(a - wa, side, ca, Vector4.zero);
             buffer.Add(a + wa, side, ca, Vector4.zero);
             buffer.Add(b + wb, side, cb, Vector4.zero);

@@ -249,6 +249,7 @@ GameObject:
   - component: {fileID: 272075187}
   - component: {fileID: 272075192}
   - component: {fileID: 272075191}
+  - component: {fileID: 272075193}
   m_Layer: 0
   m_Name: Torus Model
   m_TagString: Untagged
@@ -438,6 +439,40 @@ MonoBehaviour:
       yw: 0
       zw: 0
     scale: 1
+--- !u!114 &272075193
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 272075186}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4f26a19d4b9a50741a8d1bab378738f0, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FourD.Collider4D
+  shape: 3
+  centre: {x: 0, y: 0, z: 0, w: 0}
+  size: {x: 1.6800001, y: 0.4679654, z: 1.6800001, w: 1.6}
+  radius: 0.84000003
+  turn:
+    xy: 0
+    xz: 0
+    xw: 0
+    yz: 0
+    yw: 0
+    zw: 0
+  pieces: 24
+  w: 0
+  isTrigger: 0
+  bounciness: -1
+  friction: -1
+  onEnter:
+    m_PersistentCalls:
+      m_Calls: []
+  onExit:
+    m_PersistentCalls:
+      m_Calls: []
 --- !u!1 &540306217
 GameObject:
   m_ObjectHideFlags: 0
@@ -708,6 +743,7 @@ GameObject:
   - component: {fileID: 1457637053}
   - component: {fileID: 1457637052}
   - component: {fileID: 1457637051}
+  - component: {fileID: 1457637057}
   m_Layer: 0
   m_Name: Eel
   m_TagString: Untagged
@@ -1012,6 +1048,40 @@ Transform:
   - {fileID: 1154883743}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1457637057
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1457637050}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4f26a19d4b9a50741a8d1bab378738f0, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FourD.Collider4D
+  shape: 3
+  centre: {x: 0, y: 0, z: 0, w: 0}
+  size: {x: 0.40698683, y: 0.40698683, z: 2.8, w: 0.6}
+  radius: 1.4
+  turn:
+    xy: 0
+    xz: 0
+    xw: 0
+    yz: 0
+    yw: 0
+    zw: 0
+  pieces: 6
+  w: 0
+  isTrigger: 0
+  bounciness: -1
+  friction: -1
+  onEnter:
+    m_PersistentCalls:
+      m_Calls: []
+  onExit:
+    m_PersistentCalls:
+      m_Calls: []
 --- !u!1 &1478625894
 GameObject:
   m_ObjectHideFlags: 0
@@ -1050,6 +1120,7 @@ MonoBehaviour:
   lookSpeed: 0.12
   turnSpeed: 0.9
   throwSpeed: 11
+  solid: 1
 --- !u!81 &1478625896
 AudioListener:
   m_ObjectHideFlags: 0
@@ -1136,6 +1207,8 @@ GameObject:
   - component: {fileID: 1538081158}
   - component: {fileID: 1538081157}
   - component: {fileID: 1538081156}
+  - component: {fileID: 1538081161}
+  - component: {fileID: 1538081160}
   m_Layer: 0
   m_Name: Star Model
   m_TagString: Untagged
@@ -1240,6 +1313,71 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1538081160
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1538081155}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4f26a19d4b9a50741a8d1bab378738f0, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FourD.Collider4D
+  shape: 1
+  centre: {x: 0, y: 0, z: 0, w: 0}
+  size: {x: 1.5216904, y: 1.4472136, z: 0.4, w: 1}
+  radius: 1.4
+  turn:
+    xy: 0
+    xz: 0
+    xw: 0
+    yz: 0
+    yw: 0
+    zw: 0
+  pieces: 16
+  w: 0
+  isTrigger: 1
+  bounciness: -1
+  friction: -1
+  onEnter:
+    m_PersistentCalls:
+      m_Calls:
+      - m_Target: {fileID: 1538081161}
+        m_TargetAssemblyTypeName: FourD.SoundSource4D, Assembly-CSharp
+        m_MethodName: Play
+        m_Mode: 1
+        m_Arguments:
+          m_ObjectArgument: {fileID: 0}
+          m_ObjectArgumentAssemblyTypeName: 
+          m_IntArgument: 0
+          m_FloatArgument: 0
+          m_StringArgument: 
+          m_BoolArgument: 0
+        m_CallState: 2
+  onExit:
+    m_PersistentCalls:
+      m_Calls: []
+--- !u!114 &1538081161
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1538081155}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 1001b70fbdf24094e9f9b955143af2b9, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::FourD.SoundSource4D
+  clip: {fileID: 0}
+  volume: 0.5
+  pitch: 2
+  range: 4
+  loop: 0
+  playOnStart: 0
+  w: 0
 --- !u!1 &1936500289
 GameObject:
   m_ObjectHideFlags: 0

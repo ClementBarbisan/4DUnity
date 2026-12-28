@@ -11,6 +11,9 @@ namespace FourD
         public Vector4 startPosition = new Vector4(0, 2.6f, -6.5f, 0);
         public float moveSpeed = 5f, anaSpeed = 2f, lookSpeed = 0.12f, turnSpeed = 0.9f, throwSpeed = 11f;
 
+        [Tooltip("Bump into objects instead of passing through them.")]
+        public bool solid = true;
+
         float yaw, pitch;
         int selected;
         bool showHelp = true, straightening;
@@ -36,6 +39,7 @@ namespace FourD
 
         void LateUpdate()
         {
+            world.PlayerSolid = solid;
             var keys = Keyboard.current;
             var mouse = Mouse.current;
             if (keys != null) HandleKeys(keys);
@@ -62,14 +66,16 @@ namespace FourD
             var move = Vector3.ClampMagnitude(new Vector3(Axis(Key.A, Key.D), 0, Axis(Key.S, Key.W)), 1);
             move = heading * move;
             move.y = Axis(Key.LeftCtrl, Key.Space);
-            world.view.eye += world.view.Lift(move) * (moveSpeed * boost * dt);
-            world.view.eye += world.view.ana * (Axis(Key.Q, Key.E) * anaSpeed * boost * dt);
+            world.MovePlayer(world.view.Lift(move) * (moveSpeed * boost * dt)
+                             + world.view.ana * (Axis(Key.Q, Key.E) * anaSpeed * boost * dt));
 
             world.view.RotateIntoAna(heading * Vector3.right, Axis(Key.LeftArrow, Key.RightArrow) * turnSpeed * dt);
             world.view.RotateIntoAna(heading * Vector3.forward, Axis(Key.DownArrow, Key.UpArrow) * turnSpeed * dt);
 
             for (int i = 0; i < Mathf.Min(9, world.ShapeCount); i++) if (keys[Key.Digit1 + i].wasPressedThisFrame) selected = i;
             if (keys.tabKey.wasPressedThisFrame) world.ghosts = (GhostMode)(((int)world.ghosts + 1) % 3);
+            if (keys.bKey.wasPressedThisFrame) solid = !solid;
+            if (keys.kKey.wasPressedThisFrame) world.ShowColliders = !world.ShowColliders;
             if (keys.gKey.wasPressedThisFrame) world.GravityOn = !world.GravityOn;
             if (keys.pKey.wasPressedThisFrame) world.Paused = !world.Paused;
             if (keys.mKey.wasPressedThisFrame)
@@ -137,9 +143,10 @@ namespace FourD
                   "<color=#ff9540>E</color> / <color=#5fa8ff>Q</color>   move along the 4th axis (ana / kata)\n" +
                   "Arrows, or right-drag   turn into the 4th axis\nC   undo that turning\n\n" +
                   "1-5   pick a shape, 6-9 a converted model\nLeft click   throw it\n" +
-                  "M   change how models become 4D\nTab   ghost outlines\nG   gravity\nN   sound\nP   pause\nR   restart\nH   hide this\n\n"
+                  "M   change how models become 4D\nTab   ghost outlines\nK   show colliders\nB   bump into objects\nG   gravity\nN   sound\nP   pause\nR   restart\nH   hide this\n\n"
                 : "H   help\n\n";
             help += $"Shape: {world.ShapeName(selected)}\nGhosts: {world.ghosts}\n" +
+                    $"Bump into objects: {(solid ? "on" : "off")}{(world.ShowColliders ? "   Colliders shown" : "")}\n" +
                     $"Gravity: {(world.GravityOn ? "on" : "off")}   Sound: {(world.SoundOn ? "on" : "off")}{(world.Paused ? "   PAUSED" : "")}\n" +
                     $"Position: {world.view.eye.x:0.0}, {world.view.eye.y:0.0}, {world.view.eye.z:0.0}, w {world.view.eye.w:0.0}\n" +
                     $"Hidden axis is {Mathf.Acos(Mathf.Clamp01(Mathf.Abs(world.view.ana.w))) * Mathf.Rad2Deg:0}° from W";
@@ -158,6 +165,7 @@ namespace FourD
             GUI.Label(new Rect(bar.x - 40, bar.yMax + 4, bar.width + 80, 24), "<color=#5fa8ff>kata Q</color>", heading);
             foreach (var body in world.Physics.bodies)
             {
+                if (body.hidden) continue;
                 float d = world.view.Depth(body.position);
                 bool visible = Mathf.Abs(d) < body.shape.outerRadius;
                 float y = bar.center.y - Mathf.Clamp(d / Range, -1, 1) * bar.height / 2;

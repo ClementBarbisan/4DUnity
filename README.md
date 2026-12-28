@@ -2,7 +2,8 @@
 
 An interactive simulation of a space with four spatial dimensions, made in Unity. You fly around a 4D
 room, throw 4D solids that collide and tumble with 4D physics, and turn ordinary 3D models into 4D
-objects. Objects can be animated through the fourth dimension, and sounds are heard from their place in 4D.
+objects. Objects can be animated through the fourth dimension, have 4D colliders and triggers, and make
+sounds that are heard from their place in 4D.
 
 ![The 4D room](Docs/screenshot.png)
 
@@ -41,6 +42,8 @@ ours. The fourth axis is called **W**; its two directions are **ana** (+) and **
 | Left click | Throw the picked shape |
 | M | Cycle how the models are converted to 4D |
 | Tab | Ghosts: projection, perspective, off |
+| B | Bump into objects, or pass through them |
+| K | Show colliders: green is solid, yellow is a trigger |
 | G / P / R | Gravity / pause / restart |
 | N | Sound on / off |
 | H | Hide or show the help |
@@ -70,6 +73,40 @@ Tips:
 - Meshes need **Read/Write** enabled in their import settings. The menu command does this for imported
   models; adding the component by hand does not.
 - Slicing runs on the CPU every frame, so prefer models with up to a few thousand triangles.
+
+## Colliders
+
+Converted models collide without any setup, using one convex shape wrapped around them. For more control,
+right-click an object and choose **4D > Add 4D Collider**. Where you put the `Collider4D` component decides
+what it does:
+
+- **On a converted model, or a child of one**, it replaces the automatic shape. Add several to build a
+  compound. Colliders on child objects follow the model's animation.
+- **On any other object**, it is an invisible obstacle that follows the object's position and rotation, so it
+  can be a wall, a ramp or a moving platform.
+
+| Shape | Use |
+| --- | --- |
+| Box | A size along each of X, Y, Z and W |
+| Hypersphere | A radius, the same in all four directions |
+| Hull | The automatic shape: one convex wrap, which fills hollows (models only) |
+| Pieces | Several convex wraps that follow hollows and holes (models only) |
+
+Every shape can have its own bounciness and friction. Box and Hypersphere can also be shifted along W and
+turned in all six planes.
+
+**Triggers.** Tick **Is Trigger** to detect things without stopping them. *On Enter* and *On Exit* work for
+solid colliders too, and can be set in the Inspector or from code:
+
+```csharp
+GetComponent<Collider4D>().onEnter.AddListener(body => Debug.Log($"Touched by {body.shape.name}"));
+```
+
+Other scripts that change a collider's settings should call `Refresh()` afterwards.
+
+In the sample scene the torus uses Pieces, so small things can pass through its hole, and the star has a trigger
+around it that plays a sound. You are solid too: a hypersphere of radius 0.3 around the camera. Press **B** to
+pass through objects, or untick **Solid** on the `Player Camera`.
 
 ## Animation
 
@@ -104,11 +141,13 @@ is on the `4D World` object.
 
 - Animated models use at most about 40,000 tetrahedra, and their collision hull updates five times a second.
 
-- Converted models collide using an approximate convex hull, so nothing passes through a torus's hole.
+- Colliders fitted to a model are slightly larger than it. With Pieces, a hole is a little narrower than it
+  looks: the sample torus's hole has a radius of 0.36, of which about 0.2 to 0.27 is open.
+- Colliders change what an object touches, not its mass or how it balances.
+- Very fast objects are not tracked between physics steps. Throws are safe down to walls 0.04 thick.
 - Their rotational inertia is averaged into one value, so long thin models tumble too uniformly.
 - Collisions between two solids test corners and inscribed hyperspheres. Some edge-to-edge contacts can
   overlap slightly.
-- The camera passes through objects; only the room's walls stop it.
 
 ## Code
 
@@ -124,6 +163,7 @@ Everything is in `Assets/FourD`.
 | `Scripts/World4D.cs` | The room, its bodies and drawing; main settings |
 | `Scripts/Player4D.cs` | Camera, controls and on-screen display |
 | `Scripts/Model4D.cs` | Component that converts a model, and follows its animation |
+| `Scripts/Collider4D.cs` | Component for 4D colliders, triggers and obstacles |
 | `Scripts/Motion4D.cs` | Component for keyframe animation through 4D |
 | `Scripts/Audio4D.cs` | Makes, places and plays all sounds |
 | `Scripts/SoundSource4D.cs` | Component that gives an object a sound |
